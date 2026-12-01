@@ -127,7 +127,7 @@ poisson.fit()
 poisson.plot(labels=labels)
 ```
 
-The coefficients from a Poisson regression are on a log scale: a coefficient of 0.5 means that a feminine name goes with $e^{0.5} \approx 1.65$ times as many deaths, or 65% more.
+The coefficients from a Poisson regression are on a log scale: a coefficient of 0.5 means that a feminine name goes with exp(0.5) ≈ 1.65 times as many deaths, or 65% more.
 
 The chart shows a curve in two parts. The specifications on the right, with large estimates, nearly all use every storm. Leave out the four deadliest storms, or use only those since 1979, and the estimates fall to around zero. The median estimate in each sample makes the point:
 
