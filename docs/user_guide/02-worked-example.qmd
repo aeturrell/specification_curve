@@ -1,0 +1,192 @@
+---
+title: Worked example
+---
+
+This page goes through a real specification curve analysis.
+
+```{python}
+#| echo: false
+
+import matplotlib_inline.backend_inline
+
+matplotlib_inline.backend_inline.set_matplotlib_formats("svg")
+```
+
+## Are hurricanes with more "feminine" names deadlier?
+
+In 2014, a paper in PNAS reported that hurricanes with more "feminine" names kill more people [@jung2014female]. The proposed explanation was that people see a storm called, say, "Belle" as less threatening than one called "Bob", and so take fewer precautions. Fewer precautions ultimately mean more damage and more injuries.
+
+Naturally, the finding got a lot of press coverage, and a lot of criticism. @simonsohn2020specification used it as one of their main examples of specification curve analysis, because many apparently reasonable ways of analysing the data lead to different answers.
+
+## Data
+
+The data are included in this documentation and cover 92 Atlantic hurricanes that hit the United States between 1950 and 2012. You can load it with:
+
+```python
+import pandas as pd
+
+df = pd.read_csv(
+    "https://raw.githubusercontent.com/aeturrell/specification_curve/main/docs/user_guide/data/hurricanes.csv"
+)
+```
+
+```{python}
+#| echo: false
+
+from pathlib import Path
+
+import pandas as pd
+
+
+def _find(relative: str) -> Path:
+    for folder in [Path.cwd(), *Path.cwd().parents]:
+        if (folder / relative).exists():
+            return folder / relative
+    raise FileNotFoundError(relative)
+
+
+df = pd.read_csv(_find("docs/user_guide/data/hurricanes.csv"))
+```
+
+```{python}
+df.head()
+```
+
+The columns are:
+
+- `name` and `year` of the hurricane;
+- `masfem`, how feminine the name is, on a scale from 1 (very masculine) to 11 (very feminine), averaged over the ratings of nine people;
+- `female`, 1 if the name is female and 0 if it is male;
+- `deaths`, the number of people killed;
+- `damage`, the damage done, in millions of 2013 dollars, adjusted for changes in prices, wealth and population;
+- `pressure`, the storm's minimum pressure at landfall, in millibars (lower pressure means a stronger storm);
+- `category`, the storm's category on the Saffir-Simpson scale, from 1 to 5.
+
+These are the hurricanes in the main analysis of @jung2014female, who left out two very deadly storms, Audrey (1957) and Katrina (2005), as outliers. The copy here is the `hurricanes` data set from the R package [DHARMa](https://cran.r-project.org/package=DHARMa), with the columns renamed.
+
+There are two features of the data that warrant particular attention. First, just a handful of storms account for a large share of the deaths (and these have more feminine names):
+
+```{python}
+df.sort_values("deaths", ascending=False).head(6)
+```
+
+Second, before 1979 Atlantic hurricanes were given *only* female names (apart from a short initial period in which they were named via the phonetic alphabet). Male and female names have alternated since then. Hurricanes tended to be deadlier in the past, before forecasts and warnings improved, so the year a bad storm hit is already correlated with the gender of its name.
+
+```{python}
+df["era"] = df["year"].map(lambda year: "1979 on" if year >= 1979 else "before 1979")
+df.groupby("era").agg(
+    storms=("name", "size"),
+    share_female=("female", "mean"),
+    mean_deaths=("deaths", "mean"),
+)
+```
+
+## Choices
+
+There is no single right way to analyse these data. Here are some choices that a careful researcher could reasonably make either way:
+
+- **How to measure the feminine-ness of a name.** We can use the rating, `masfem`, or the simpler male/female split, `female`. To put the two on similar scales, we rescale the rating to run from 0 (most masculine) to 1 (most feminine), so that both coefficients compare a masculine name with a feminine one.
+- **What to control for.** Storms differ in how strong they are, and how strong a storm is affects how many people it kills. Damage can be included in dollars (exclusive) or, since the damage in dollars is from an extremely skewed distribution, as a logarithm. The minimum pressure and the category are two more measures of strength, and the year captures improvements in forecasting over time.
+- **Which storms and periods to use.** We can use all of them; leave out the four deadliest storms that remain (those with 100 deaths or more), whose influence on the results is large; or use only the storms since 1979, when male and female names were both in use.
+- **How to model deaths.** Deaths are a count, so a Poisson regression would be the usual choice. A common alternative is to take the logarithm of deaths plus one and use ordinary least squares. Many, many papers do this though there are good reasons not to [@chen2024logs]. We'll start with Poisson regression and come back to this choice.
+
+Every combination of these choices is a specification. **Specification Curve** turns the list above into code almost line by line:
+
+```{python}
+import specification_curve as sc
+
+df["feminine"] = (df["masfem"] - 1) / 10
+
+choices = dict(
+    x=["feminine", "female"],
+    controls=["damage", "log(damage)", "pressure", "category", "year"],
+    exclude=[["damage", "log(damage)"]],
+    subsets={
+        "all storms": None,
+        "fewer than 100 deaths": "deaths < 100",
+        "1979 on": "year >= 1979",
+    },
+    vcov="hetero",
+)
+
+poisson = sc.SpecificationCurve(df, y="deaths", model="fepois", **choices)
+poisson.n_specs
+```
+
+That is two measures of the "femininity" of names, 24 sets of controls and three samples. We use heteroskedasticity-robust standard errors throughout, because the Poisson model's own standard errors assume that the variance of deaths equals its mean, which is far from true here.
+
+```{python}
+labels = {
+    "x": "Femininity",
+    "feminine": "Rating",
+    "female": "Female name",
+    "controls": "Controls",
+}
+
+poisson.fit()
+poisson.plot(labels=labels)
+```
+
+How do we understand this chart? The coefficients from a Poisson regression are on a log scale: a coefficient of 0.5 means that a feminine name goes with exp(0.5) ≈ 1.65 times as many deaths, or 65% more.
+
+Note also that the coefficients and errors highlighted in blue are those that are statistically different from zero. So our first conclusion should be that very few of these have a coefficient that is statistically distinguishable from zero!
+
+Digging down into what we can see, the specifications on the right, with large point estimates, nearly all use every storm. Leave out the four deadliest storms, or use only those since 1979, and the point estimates fall to around zero. The median estimate in each sample makes the point:
+
+```{python}
+poisson.results.pivot_table(
+    index="subset", columns="x", values="estimate", aggfunc="median"
+)
+```
+
+So the apparent effect rests on a few deadly storms, nearly all from the years when *every* hurricane had a female name. And those are largely imprecisely estimated.
+
+## Changing the model too
+
+What about the logarithm of deaths and ordinary least squares? We can make a second curve and combine the results; `sc.plot_curve` plots any data frame of results.
+
+```{python}
+ols = sc.SpecificationCurve(df, y="log(deaths + 1)", **choices).fit()
+
+results = pd.concat([poisson.results, ols.results], ignore_index=True)
+sc.plot_curve(
+    results,
+    color_by="model",
+    panels=["model", "subset", "x"],
+    labels=labels
+    | {"model": "Model", "fepois": "Poisson", "feols": "OLS on log(deaths + 1)"},
+)
+```
+
+In this case, the colours show which model was used, Poisson or OLS, and statistical significance can only be read off by whether the uncertainty bands intersect the zero line of the y-axis.
+
+With least squares applied to the logarithm of deaths (plus one), the estimates are close to zero in every sample, and none are statistically significant. Taking the logarithm shrinks the deadliest storms towards the rest, so they have much less influence than in the Poisson model.
+
+## Is there an effect at all?
+
+The curves suggest that there is no robust effect, but Specification Curve provides some ways to test that formally. `fit_null()` re-estimates the curve many times on data in which the null hypothesis of no effect is true, and asks how unusual the observed curve is by comparison (see [Inference under the null](01-features.qmd#inference-under-the-null)).
+
+Usually, permutation is a good way to compute a null: in this case, hurricane names are taken in turn from lists drawn up in advance so whether a storm gets a feminine or a masculine name has nothing to do with how strong it will be. The only exception comes from the era because before 1979 nearly every name was female, and storms were deadlier then. So, to recognise this, we only shuffle the names among storms from the same era, with `strata="era"`. Unlike the bootstrap, permutation tests like these work with Poisson regressions.
+
+We use 100 permutations here.[^2]
+
+[^2]: Mostly to keep the page quick to build!
+
+```{python}
+poisson.fit_null(
+    n_boot=100, method="permutation", strata="era", seed=0, n_jobs=2, progress=False
+)
+poisson.null_summary
+```
+
+None of the three tests comes close to rejecting the null hypothesis of no effect. The observed curve sits well within the range of curves we get when names are shuffled at random:
+
+```{python}
+poisson.plot(labels=labels, show_null_curve=True)
+```
+
+## Conclusion
+
+While a small number of defensible analyses of these data do suggest that feminine-named hurricanes are much deadlier, most do not. The large estimates come from a few deadly storms in the years when *all* hurricanes had female names; they disappear with a different model, and, taken together, the full range of specifications are consistent with there being no effect at all. This is the conclusion that @simonsohn2020specification also came to.
+
+We hope you've enjoyed this deep dive into using Specification Curve on a real example!
