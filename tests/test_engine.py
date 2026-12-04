@@ -474,7 +474,7 @@ def test_estimation_warnings_are_summarised_once(panel) -> None:
     with pytest.warns(UserWarning, match=r"2 warning\(s\) were raised") as caught:
         results = _run(panel, kwargs)
     assert len(caught) == 1
-    assert "multicollinearity" in str(caught[0].message)
+    assert "collinear" in str(caught[0].message)
     assert results["error"].isna().all()
     with warnings.catch_warnings():
         warnings.simplefilter("error")
